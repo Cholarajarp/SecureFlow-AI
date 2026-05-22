@@ -1,0 +1,14 @@
+.next
+node_modules
+.env
+.env*.local
+coverage
+playwright-report
+test-results
+dist
+*.tsbuildinfo
+*.log
+.next-dev.log
+.next-dev.err
+supabase/.branches
+supabase/.temp
