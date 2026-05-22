@@ -31,7 +31,7 @@ Production deployment still requires real runtime credentials, a Supabase projec
 
 ## Project Maintainer
 
-- Builder: Cholaraja R P
+- Developer: Cholaraja R P
 - Developer email: ccholarajarp@gmail.com
 - Repository: https://github.com/Cholarajarp/SecureFlow-AI
 - License: MIT
@@ -54,6 +54,22 @@ Contributors are welcome. See `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SECU
 - Export completed XLSX files, PDF answer summaries, and PDF audit reports.
 - Maintain tenant-scoped audit logs and AI usage accounting.
 - Support Stripe subscriptions and usage-cost tracking.
+
+## Workflow Overview
+
+```mermaid
+flowchart LR
+  Docs["Approved knowledge<br/>documents"] --> Ingest["Parse, normalize,<br/>chunk, embed"]
+  Ingest --> Vault["Tenant-isolated<br/>knowledge vault"]
+  Questionnaire["Excel or CSV<br/>questionnaire"] --> Map["Question and answer<br/>cell mapping"]
+  Vault --> RAG["RAG answer<br/>generation"]
+  Map --> RAG
+  RAG --> Score["Confidence and<br/>risk scoring"]
+  Score --> Review["Human review<br/>and approval"]
+  Review --> Memory["Approved answer<br/>memory"]
+  Memory --> RAG
+  Review --> Export["Completed XLSX,<br/>summary PDF, audit PDF"]
+```
 
 ## Technology Stack
 
@@ -104,47 +120,28 @@ Contributors are welcome. See `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SECU
 
 ## Architecture
 
-```text
-Browser
-  |
-  | Next.js App Router, React Server Components, Server Actions
-  v
-SecureFlow AI Web App
-  |
-  | Auth and RBAC
-  v
-Supabase Auth + users + organizations
-  |
-  | Tenant-scoped reads and writes through RLS
-  v
-Supabase PostgreSQL
-  |-- organizations
-  |-- users
-  |-- documents
-  |-- chunks with vector(3072)
-  |-- questionnaires
-  |-- questions
-  |-- answers
-  |-- approved_answers
-  |-- audit_logs
-  |-- ai_usage_events
-  |-- billing_subscriptions
-  |
-  | Private file paths: {org_id}/documents, {org_id}/questionnaires, {org_id}/exports
-  v
-Supabase Storage
-  |
-  | Document ingestion
-  v
-Parser -> Cleaner -> Semantic Chunker -> Embeddings -> pgvector
-  |
-  | Questionnaire processing
-  v
-Excel Mapper -> RAG Retrieval -> Answer Generator -> Confidence Engine -> Review Queue
-  |
-  | Approval and export
-  v
-Approved Answer Memory -> Completed Workbook -> PDF Summary -> PDF Audit Report
+```mermaid
+flowchart TD
+  Browser["Browser / enterprise user"] --> App["Next.js 15 App Router<br/>React Server Components<br/>Server Actions"]
+  App --> Auth["Supabase Auth<br/>magic link + RBAC"]
+  App --> DB["Supabase PostgreSQL<br/>RLS + pgvector"]
+  App --> Storage["Supabase Storage<br/>private tenant paths"]
+  App --> Stripe["Stripe<br/>subscriptions + webhooks"]
+  App --> Observability["Sentry + PostHog<br/>OpenTelemetry"]
+
+  Storage --> Ingestion["Document ingestion<br/>parse + clean + chunk"]
+  Ingestion --> Embeddings["OpenAI embeddings<br/>text-embedding-3-large"]
+  Embeddings --> Chunks["chunks table<br/>vector(3072)"]
+  Chunks --> DB
+
+  DB --> Retrieval["RAG retrieval engine<br/>approved chunks + answer memory"]
+  Retrieval --> Generation["AI answer generation<br/>OpenAI GPT-5 primary<br/>Claude Opus fallback"]
+  Generation --> Confidence["Confidence scoring<br/>risk detection"]
+  Confidence --> Review["Human review queue<br/>edit + approve + reject"]
+  Review --> Memory["Approved answer memory"]
+  Memory --> Retrieval
+  Review --> Export["Export engine<br/>XLSX + PDF summary + audit PDF"]
+  Export --> Storage
 ```
 
 ## Service Boundaries
@@ -360,18 +357,18 @@ Roles:
 
 The database is normalized around tenant isolation:
 
-```text
-organizations
-  -> users
-  -> documents
-       -> chunks
-  -> questionnaires
-       -> questions
-            -> answers
-  -> approved_answers
-  -> audit_logs
-  -> ai_usage_events
-  -> billing_subscriptions
+```mermaid
+erDiagram
+  organizations ||--o{ users : contains
+  organizations ||--o{ documents : owns
+  organizations ||--o{ questionnaires : owns
+  organizations ||--o{ approved_answers : learns_from
+  organizations ||--o{ audit_logs : records
+  organizations ||--o{ ai_usage_events : tracks
+  organizations ||--o{ billing_subscriptions : bills
+  documents ||--o{ chunks : splits_into
+  questionnaires ||--o{ questions : contains
+  questions ||--|| answers : produces
 ```
 
 Every tenant-scoped table has `org_id`. RLS policies restrict reads and writes to the current user's organization.
@@ -409,6 +406,32 @@ Supported questionnaire uploads:
 - CSV
 
 Workflow:
+
+```mermaid
+sequenceDiagram
+  actor Reviewer
+  participant UI as SecureFlow UI
+  participant Excel as Excel Mapping Engine
+  participant RAG as RAG Engine
+  participant AI as AI Provider
+  participant DB as Supabase PostgreSQL
+  participant Export as Export Engine
+
+  Reviewer->>UI: Upload questionnaire
+  UI->>Excel: Detect sheets, questions, and answer cells
+  Excel->>DB: Save questionnaire and question mappings
+  Reviewer->>UI: Start answer generation
+  UI->>RAG: Embed each question and retrieve evidence
+  RAG->>AI: Generate strict JSON answer from approved context
+  AI-->>RAG: Answer, confidence, citations, and review reason
+  RAG->>DB: Persist generated answer and usage event
+  UI->>Reviewer: Show flagged responses
+  Reviewer->>DB: Edit, approve, or reject
+  DB->>DB: Store approved answer memory and audit log
+  Reviewer->>Export: Request final package
+  Export->>DB: Read approved answers and audit trail
+  Export-->>Reviewer: Signed URLs for XLSX and PDFs
+```
 
 1. File is uploaded to Supabase Storage under `{org_id}/questionnaires/...`.
 2. ExcelJS loads the workbook while preserving styles.
@@ -577,6 +600,18 @@ STRIPE_WEBHOOK_SECRET=
 ```
 
 ## Vercel Deployment
+
+```mermaid
+flowchart LR
+  GitHub["GitHub repository"] --> CI["GitHub Actions<br/>lint + typecheck + tests + build"]
+  GitHub --> Vercel["Vercel deployment"]
+  Vercel --> Runtime["SecureFlow AI runtime"]
+  Runtime --> Supabase["Supabase<br/>Auth + Postgres + Storage"]
+  Runtime --> OpenAI["OpenAI<br/>GPT-5 + embeddings"]
+  Runtime --> Anthropic["Anthropic<br/>Claude fallback"]
+  Runtime --> Stripe["Stripe<br/>billing + webhooks"]
+  Runtime --> Obs["Sentry / PostHog / OTel"]
+```
 
 1. Push the repository to GitHub.
 2. Import the project into Vercel.
